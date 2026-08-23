@@ -26,7 +26,7 @@ export function extractBookRecord(
   const ratingClasses = product.find('p.star-rating').attr('class') ?? '';
   const rating_text = ratingClasses.replace('star-rating', '').trim();
 
-  const descriptionEl = $('#product_description').next('p');
+  const descriptionEl = $('#product_description').first().next('p');
   const description = descriptionEl.length ? descriptionEl.text().trim() : null;
 
   return {
