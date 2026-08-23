@@ -8,6 +8,11 @@ import { BookSchema, Book } from './schema';
 
 const DELAY_MS = 500;
 const MAX_CATALOGUE_PAGES = 3;
+const MAX_RETRIES = 1;
+
+// Set to true to prove the run survives one broken page (Stage 5 checkpoint).
+const INJECT_FAKE_URL = false;
+const FAKE_URL = 'https://books.toscrape.com/catalogue/this-book-does-not-exist_0000/index.html';
 
 function cacheKeyForBookUrl(url: string): string {
   const segments = url.split('/').filter(Boolean);
@@ -20,7 +25,41 @@ interface ErrorRecord {
   reason: string;
 }
 
+interface FetchOutcome {
+  html: string | null;
+  fromCache: boolean;
+  failed: boolean;
+  reason?: string;
+}
+
+async function fetchWithRetry(url: string, cacheKey: string): Promise<FetchOutcome> {
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    try {
+      const { html, fromCache } = await fetchAndCache(url, cacheKey);
+      return { html, fromCache, failed: false };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unknown fetch error';
+      const statusMatch = message.match(/status (\d+)/);
+      const status = statusMatch ? Number(statusMatch[1]) : null;
+
+      // Don't retry a 404 (page doesn't exist) or 403 (site said no).
+      const isRetryable = status === null || (status >= 500 && status < 600);
+
+      if (!isRetryable || attempt === MAX_RETRIES) {
+        return { html: null, fromCache: false, failed: true, reason: message };
+      }
+
+      await sleep(1000);
+    }
+  }
+  return { html: null, fromCache: false, failed: true, reason: 'Exhausted retries' };
+}
+
 async function main() {
+  const startTime = Date.now();
+  let cacheHits = 0;
+  let pagesFetched = 0;
+  let failedPages = 0;
   let pageUrl = 'https://books.toscrape.com/catalogue/page-1.html';
   const bookLinks: { url: string; sourcePage: string }[] = [];
   let pageCount = 0;
@@ -29,6 +68,7 @@ async function main() {
     const cacheKey = `catalogue-page-${i}`;
     const { html, fromCache } = await fetchAndCache(pageUrl, cacheKey);
     pageCount++;
+    fromCache ? cacheHits++ : pagesFetched++;
 
     const links = extractBookLinks(html, pageUrl);
     links.forEach((url) => bookLinks.push({ url, sourcePage: pageUrl }));
@@ -51,13 +91,26 @@ async function main() {
   console.log(`discovered=${bookLinks.length}`);
   console.log(`unique_urls=${uniqueBookLinks.length}`);
 
+  if (INJECT_FAKE_URL) {
+    uniqueBookLinks.push({ url: FAKE_URL, sourcePage: 'manual-test-injection' });
+  }
+
   const rawRecords: RawBookRecord[] = [];
+  const fetchErrors: ErrorRecord[] = [];
 
   for (const { url, sourcePage } of uniqueBookLinks) {
     const cacheKey = cacheKeyForBookUrl(url);
-    const { html, fromCache } = await fetchAndCache(url, cacheKey);
-    rawRecords.push(extractBookRecord(html, url, sourcePage));
-    if (!fromCache) await sleep(DELAY_MS);
+    const outcome = await fetchWithRetry(url, cacheKey);
+
+    if (outcome.failed || !outcome.html) {
+      failedPages++;
+      fetchErrors.push({ product_url: url, reason: outcome.reason ?? 'Unknown fetch failure' });
+      continue;
+    }
+
+    outcome.fromCache ? cacheHits++ : pagesFetched++;
+    rawRecords.push(extractBookRecord(outcome.html, url, sourcePage));
+    if (!outcome.fromCache) await sleep(DELAY_MS);
   }
 
   console.log(`detail_pages=${rawRecords.length}`);
@@ -95,8 +148,11 @@ async function main() {
     }
   }
 
+  const allErrors = [...fetchErrors, ...errors];
+
   console.log(`valid_records=${books.length}`);
   console.log(`invalid_records=${errors.length}`);
+  console.log(`failed_pages=${failedPages}`);
 
   await writeFile(
     path.join(__dirname, '..', 'output', 'books.json'),
@@ -106,9 +162,30 @@ async function main() {
 
   await writeFile(
     path.join(__dirname, '..', 'output', 'errors.json'),
-    JSON.stringify(errors, null, 2),
+    JSON.stringify(allErrors, null, 2),
     'utf-8'
   );
+
+  const durationMs = Date.now() - startTime;
+
+  const runReport = {
+    start_time: new Date(startTime).toISOString(),
+    duration_ms: durationMs,
+    pages_fetched: pagesFetched,
+    cache_hits: cacheHits,
+    valid_records: books.length,
+    invalid_records: errors.length,
+    failed_pages: failedPages,
+  };
+
+  await writeFile(
+    path.join(__dirname, '..', 'output', 'run-report.json'),
+    JSON.stringify(runReport, null, 2),
+    'utf-8'
+  );
+
+  console.log('Run report:');
+  console.log(JSON.stringify(runReport, null, 2));
 }
 
 main().catch((err) => {
