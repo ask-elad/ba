@@ -68,7 +68,7 @@ HTTP/1.1 200 OK
 
 ## Swagger UI
 
-Visit `http://localhost:3000/docs`. Protected routes show a 🔒 lock icon. Click **Authorize**, paste your access token (no `Bearer ` prefix needed), and use **Try it out** on any protected route directly from the browser.
+Visit `http://localhost:3000/docs`. Protected routes show a lock icon. Click **Authorize**, paste your access token (no `Bearer ` prefix needed), and use **Try it out** on any protected route directly from the browser.
 
 ![Swagger UI screenshot](./docs-screenshot.png)
 
